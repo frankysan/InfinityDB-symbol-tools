@@ -208,11 +208,17 @@ def convert_canonical_symbols(
     aliases: Path = svg_processor.DEFAULT_FONT_ALIAS_CONFIG,
     text_converter: str = "inkscape-shell",
     jobs: int = 2,
+    conversion_cache: Path | None = None,
 ) -> TextConversionResult:
     """Produce canonical-only intermediate output with complete receipt chaining."""
     if jobs < 1:
         raise ValueError("Conversion jobs must be positive")
     destinations = (output_archive, conversion_report, conversion_summary, output_receipt)
+    if conversion_cache is not None:
+        cache_root = conversion_cache.resolve()
+        if any(path.resolve().is_relative_to(cache_root) for path in destinations):
+            raise ValueError("Text conversion cache must be separate from output files")
+        destinations += (output_receipt.with_suffix(".cache.json"),)
     if len({path.resolve() for path in destinations}) != len(destinations):
         raise ValueError("Conversion outputs must be distinct")
     if any(path.exists() for path in destinations):
@@ -259,7 +265,8 @@ def convert_canonical_symbols(
         (work / "fonts_available").mkdir(exist_ok=True)
         result = svg_processor.convert_available_svgs(
             work, exact, compact, jobs=jobs, keep_failed=False,
-            text_converter=text_converter,
+            text_converter=text_converter, font_aliases=aliases,
+            conversion_cache=conversion_cache,
         )
         status = "passed" if result["failed"] == 0 and (
             result["converted"] == len(canonical_text)
@@ -349,11 +356,18 @@ def convert_canonical_symbols(
             "summary": summary,
         }
         try:
-            _publish_reports([
-                (conversion_report, report_bytes),
-                (conversion_summary, summary_bytes),
-                (output_receipt, _canonical(receipt)),
-            ])
+            receipt_bytes = _canonical(receipt)
+            reports = [(conversion_report, report_bytes), (conversion_summary, summary_bytes)]
+            if conversion_cache is not None:
+                reports.append((output_receipt.with_suffix(".cache.json"), _canonical({
+                    "formatVersion": 1,
+                    "conversionReceipt": {
+                        "name": output_receipt.name,
+                        "sha256": hashlib.sha256(receipt_bytes).hexdigest(),
+                    },
+                    **result["conversion_cache"],
+                })))
+            _publish_reports([*reports, (output_receipt, receipt_bytes)])
         except BaseException:
             if status == "passed":
                 output_archive.unlink(missing_ok=True)
@@ -376,6 +390,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--font-aliases", type=Path, default=svg_processor.DEFAULT_FONT_ALIAS_CONFIG)
     parser.add_argument("--converter", default="inkscape-shell")
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--conversion-cache", type=Path)
     args = parser.parse_args(argv)
     try:
         result = convert_canonical_symbols(
@@ -386,6 +401,7 @@ def main(argv: list[str] | None = None) -> int:
             args.output_archive, args.conversion_report, args.conversion_summary,
             args.receipt, aliases=args.font_aliases,
             text_converter=args.converter, jobs=args.jobs,
+            conversion_cache=args.conversion_cache,
         )
     except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"ERROR: {exc}\n")

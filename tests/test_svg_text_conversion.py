@@ -71,7 +71,7 @@ def _setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def _fake_converter(monkeypatch: pytest.MonkeyPatch, *, preserve_text=False):
     monkeypatch.setattr(
         svg_processor, "normalize_svg_for_conversion",
-        lambda source, target, _exact, _compact: (
+        lambda source, target, _exact, _compact, **_kwargs: (
             shutil.copy2(source, target)
             and {"aliases_normalized": "", "warnings": ""}
         ),

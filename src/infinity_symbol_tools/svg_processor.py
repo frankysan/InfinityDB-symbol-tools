@@ -508,7 +508,9 @@ def registry_font_paths() -> set[Path]:
 
 
 def discover_font_files() -> set[Path]:
-    paths = registry_font_paths()
+    # Legacy Windows bitmap fonts are not supported by our outline workflow.
+    # Registry discovery otherwise includes them despite the directory filter.
+    paths = {path for path in registry_font_paths() if path.suffix.casefold() != ".fon"}
     directories = [
         Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts",
         Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Windows" / "Fonts",
@@ -1196,8 +1198,8 @@ def set_property_on_elem(elem, prop_name: str, value: str):
     elem.set(prop_name, value)
 
 
-def determine_normalized_face(font_reference: str, exact_index, compact_index):
-    result = find_font(font_reference, exact_index, compact_index)
+def determine_normalized_face(font_reference: str, exact_index, compact_index, *, overrides=None):
+    result = find_font(font_reference, exact_index, compact_index, overrides=overrides)
 
     if result["status"] in {"MISSING", "AMBIGUOUS"}:
         return result
@@ -1209,7 +1211,9 @@ def determine_normalized_face(font_reference: str, exact_index, compact_index):
     return result
 
 
-def normalize_svg_for_conversion(source_svg: Path, target_svg: Path, exact_index, compact_index):
+def normalize_svg_for_conversion(
+    source_svg: Path, target_svg: Path, exact_index, compact_index, *, overrides=None,
+):
     """
     Rewrite aliases in a temporary SVG when safe.
     Returns dict with warnings and alias descriptions.
@@ -1234,7 +1238,7 @@ def normalize_svg_for_conversion(source_svg: Path, target_svg: Path, exact_index
         normalized_any = False
 
         for family_ref in split_font_family_list(value):
-            info = determine_normalized_face(family_ref, exact_index, compact_index)
+            info = determine_normalized_face(family_ref, exact_index, compact_index, overrides=overrides)
 
             if info["status"] in {"MISSING", "AMBIGUOUS"}:
                 target_family = family_ref
@@ -1275,7 +1279,7 @@ def normalize_svg_for_conversion(source_svg: Path, target_svg: Path, exact_index
         resolved = []
 
         for family_ref in split_font_family_list(value):
-            info = determine_normalized_face(family_ref, exact_index, compact_index)
+            info = determine_normalized_face(family_ref, exact_index, compact_index, overrides=overrides)
             if info["status"] in {"MISSING", "AMBIGUOUS"}:
                 return None
             if info["status"] == "GENERIC":
@@ -1825,6 +1829,8 @@ def convert_available_svgs(
     jobs=2,
     duplicate_representatives=None,
     text_converter="inkscape",
+    conversion_cache: Path | None = None,
+    font_aliases: Path | None = None,
 ):
     available_root = output_root / "fonts_available"
     converted_root = output_root / "text_as_paths"
@@ -1901,6 +1907,24 @@ def convert_available_svgs(
     print()
 
     conversion_started = time.perf_counter()
+    overrides = load_font_reference_overrides(font_aliases) if font_aliases is not None else None
+    cache = None
+    check_environment = None
+    cache_keys = {}
+    input_hashes = {}
+    reused = set()
+    if conversion_cache is not None and not dry_run and total and font_aliases is not None:
+        from infinity_symbol_tools import text_conversion_cache
+
+        cache, check_environment = text_conversion_cache.open_cache(
+            conversion_cache, output_root, font_aliases, converter_name,
+            converter_executable, converter_version,
+        )
+        if cache is not None:
+            for source in svg_files:
+                body = source.read_bytes()
+                input_hashes[source] = hashlib.sha256(body).hexdigest()
+                cache_keys[source] = cache.key(source.relative_to(available_root), body)
 
     def process_one(index: int, source: Path, force=False):
         attempt_started = time.perf_counter()
@@ -1940,6 +1964,16 @@ def convert_available_svgs(
             except OSError:
                 pass
 
+        if cache is not None:
+            if sha256_file(source) != input_hashes[source]:
+                raise ValueError(f"Conversion source changed: {relative_key}")
+            row = text_conversion_cache.restore(
+                cache, cache_keys[source], relative, destination, converter_name,
+            )
+            if row is not None:
+                reused.add(source)
+                return index, relative, row, "OK (cached)"
+
         with tempfile.TemporaryDirectory(prefix="svg-font-pipeline-") as tmpdir:
             tmpdir = Path(tmpdir)
             normalized = tmpdir / relative.name
@@ -1950,6 +1984,7 @@ def convert_available_svgs(
                     normalized,
                     exact_index,
                     compact_index,
+                    **({"overrides": overrides} if overrides is not None else {}),
                 )
             except Exception as e:
                 if keep_failed:
@@ -2311,6 +2346,18 @@ def convert_available_svgs(
     skipped_duplicates = sum(row["status"] == "SKIPPED_DUPLICATE" for row in results)
     failed = sum(row["status"] in failed_statuses for row in results)
 
+    if cache is not None:
+        if check_environment is not None:
+            check_environment()
+        for source, sha in input_hashes.items():
+            if sha256_file(source) != sha:
+                raise ValueError(f"Conversion source changed: {source}")
+        for source, row in zip(svg_files, results, strict=True):
+            if source not in reused:
+                text_conversion_cache.store(
+                    cache, cache_keys[source], converted_root / source.relative_to(available_root), row,
+                )
+
     report_path = reports_root / "svg-text-to-path-report.csv"
     with report_path.open("w", newline="", encoding="utf-8-sig") as f:
         writer = csv.DictWriter(
@@ -2368,6 +2415,15 @@ def convert_available_svgs(
         "elapsed_seconds": elapsed_seconds,
         "converter": converter_name if not dry_run else text_converter,
         "converter_version": converter_version,
+        **({"conversion_cache": {
+            "context": cache.context if cache is not None else None,
+            "hits": len(reused), "processed": total - len(reused),
+            "ineligible": total - sum(key is not None for key in cache_keys.values()),
+            "reusedKeysByPath": {
+                source.relative_to(available_root).as_posix(): cache_keys[source]
+                for source in sorted(reused)
+            },
+        }} if conversion_cache is not None else {}),
     }
 
 
@@ -2541,6 +2597,7 @@ def find_duplicate_svgs(
     renderer: str = "resvg",
     *,
     reports_root: Path | None = None,
+    duplicate_cache: Path | None = None,
 ):
     """Find duplicates across the ENTIRE original input SVG set.
 
@@ -2599,6 +2656,33 @@ def find_duplicate_svgs(
 
     visual_hash_for_byte_hash = {}
     render_errors = []
+    cache = None
+    cache_keys = {}
+    reused_keys = {}
+    if duplicate_cache is not None:
+        from infinity_symbol_tools import duplicate_render_cache
+
+        cache = duplicate_render_cache.open_cache(
+            duplicate_cache, input_root, output_root, reports_root,
+            renderer_name, renderer_executable, renderer_version, render_size,
+        )
+        if cache is not None:
+            for byte_hash, paths in unique_byte_groups:
+                body = paths[0].read_bytes()
+                if hashlib.sha256(body).hexdigest() != byte_hash:
+                    raise ValueError(f"Duplicate source changed: {paths[0]}")
+                # A self-contained text-free render is independent of its
+                # archive path. The global representative is still reselected.
+                if all(file_categories.get(duplicate_relative_key(path, input_root))
+                       == "no_active_text" for path in paths):
+                    key = cache.key(Path("render.svg"), body)
+                    if key is not None:
+                        cache_keys[byte_hash] = key
+                        visual_hash = duplicate_render_cache.read_hash(cache, key)
+                        if visual_hash is not None:
+                            visual_hash_for_byte_hash[byte_hash] = visual_hash
+                            reused_keys[byte_hash] = key
+            print(f"Cached renders reused: {len(reused_keys)}")
 
     with tempfile.TemporaryDirectory(prefix="svg-duplicate-check-") as temp_str:
         temp_root = Path(temp_str)
@@ -2621,6 +2705,7 @@ def find_duplicate_svgs(
         tasks = [
             (index, byte_hash, paths)
             for index, (byte_hash, paths) in enumerate(unique_byte_groups, 1)
+            if byte_hash not in reused_keys
         ]
         failed_tasks = []
 
@@ -2701,6 +2786,17 @@ def find_duplicate_svgs(
                         "renderer": renderer_name,
                         "error": error,
                     })
+
+    if cache is not None:
+        # Bind successful render observations to the same bytes even if a
+        # caller supplies a mutable input directory rather than a stage ZIP.
+        for path, byte_hash in byte_hash_for_path.items():
+            if sha256_file(path) != byte_hash:
+                raise ValueError(f"Duplicate source changed: {path}")
+        for byte_hash, key in cache_keys.items():
+            visual_hash = visual_hash_for_byte_hash.get(byte_hash)
+            if visual_hash and byte_hash not in reused_keys:
+                duplicate_render_cache.write_hash(cache, key, visual_hash)
 
     # Build disjoint equivalence groups.  A successful rendered group supersedes
     # its exact-byte subgroups.  Exact groups are still used when rendering
@@ -2878,6 +2974,13 @@ def find_duplicate_svgs(
         "renderer": renderer_name,
         "renderer_version": renderer_version,
         "elapsed_seconds": duplicate_elapsed,
+        **({"render_cache": {
+            "context": cache.context if cache is not None else None,
+            "hits": len(reused_keys),
+            "processed": len(unique_byte_groups) - len(reused_keys),
+            "ineligible": len(unique_byte_groups) - len(cache_keys),
+            "reusedKeysByByteSha256": dict(sorted(reused_keys.items())),
+        }} if duplicate_cache is not None else {}),
         "duplicate_representatives": duplicate_representatives,
         "report_path": report_path,
         "error_path": error_path,

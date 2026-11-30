@@ -110,6 +110,7 @@ def detect_effective_symbol_duplicates(
     render_size: int = 512,
     jobs: int = 4,
     renderer: str = "resvg",
+    duplicate_cache: Path | None = None,
 ) -> DuplicateResult:
     """Find canonical SVGs without modifying the immutable effective source ZIP.
 
@@ -153,6 +154,7 @@ def detect_effective_symbol_duplicates(
             jobs=jobs,
             renderer=renderer,
             reports_root=work / "reports",
+            duplicate_cache=duplicate_cache,
         )
         redundant = result["duplicate_representatives"]
         if not isinstance(redundant, dict) or any(
@@ -225,7 +227,19 @@ def detect_effective_symbol_duplicates(
             "summary": dict(sorted(summary.items())),
             "canonicalByArchivePath": canonical,
         }
-        _publish_reports([*published, (receipt_path, _canonical(receipt))])
+        receipt_bytes = _canonical(receipt)
+        if duplicate_cache is not None:
+            # Keep the strict v1 consumer receipt unchanged. This local
+            # diagnostic report is pinned by the pipeline completion record.
+            published.append((receipt_path.with_suffix(".cache.json"), _canonical({
+                "formatVersion": 1,
+                "duplicateReceipt": {
+                    "name": receipt_path.name,
+                    "sha256": hashlib.sha256(receipt_bytes).hexdigest(),
+                },
+                **result["render_cache"],
+            })))
+        _publish_reports([*published, (receipt_path, receipt_bytes)])
     return DuplicateResult(
         names["groups"][0], names["errors"][0], names["summary"][0],
         receipt_path, summary, canonical, status,
@@ -244,13 +258,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--render-size", type=int, default=512)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--renderer", default="resvg")
+    parser.add_argument("--duplicate-cache", type=Path)
     args = parser.parse_args(argv)
     try:
         result = detect_effective_symbol_duplicates(
             args.effective_archive, args.effective_manifest, args.effective_report,
             args.font_report, args.font_receipt, args.reports_directory,
             args.receipt, render_size=args.render_size, jobs=args.jobs,
-            renderer=args.renderer,
+            renderer=args.renderer, duplicate_cache=args.duplicate_cache,
         )
     except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"ERROR: {exc}\n")

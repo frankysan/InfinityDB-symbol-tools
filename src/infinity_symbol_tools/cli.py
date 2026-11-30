@@ -36,7 +36,10 @@ def main(argv: list[str] | None = None) -> int:
         "--manifest-dir", type=Path, default=Path("data/manifests/snapshots"),
     )
     parser.add_argument("--delay", type=float, default=0.2)
+    parser.add_argument("--http-cache", type=Path, help="Revalidate raw SVGs using local strong ETags")
     args = parser.parse_args(argv)
+    if args.http_cache is not None and not args.acquire:
+        parser.error("--http-cache requires --acquire")
     try:
         plan = load_source_plan(args.plan, army_archive=args.army)
         if args.acquire:
@@ -48,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.manifest_dir,
                 delay=args.delay,
                 progress=_show_progress,
+                http_cache=args.http_cache,
             )
     except (OSError, ValueError) as exc:
         parser.exit(1, f"ERROR: {exc}\n")

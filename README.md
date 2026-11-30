@@ -19,16 +19,109 @@ It does not modify InfinityDB.
 The application repository remains authoritative for which Army, legacy
 and static declarations contribute URLs, source/reference identities,
 browser-facing symbol mappings, static asset placement and release packaging.
-The **symbol-tools** repository should own reviewed SVG override application,
-upstream identity propagation, font substitution/text-to-path processing,
-duplicate detection and rendering-validated compression. These operations
-are distinct from application publication.
+This repository owns reviewed SVG overrides, upstream identity propagation,
+font substitution/text-to-path processing, duplicate detection and render-
+validated compression. InfinityDB's external-producer cutover is complete;
+every new candidate still needs independent consumer verification and review.
 
-The raw retrieval/provenance implementation is **not yet a pipeline cutover**.
-It does not implement override propagation, reuse of verified upstream caches,
-or the full `army-symbol-build.json` contract required by InfinityDB's
-current symbol processing and resume stages. The in-tree pipeline remains
-unchanged and operational.
+## Full pipeline
+
+Select the exact Army ZIP and matching v3 manifest, exported source and
+override lookup plans, and reviewed override directory once:
+
+```powershell
+python -m infinity_symbol_tools.pipeline --source-plan source-plan.json --override-lookups override-lookups.json --army "JSON example.zip" --army-manifest "JSON example.json" --overrides local/image_overrides --output local/work/symbols/example-run --acquire
+```
+
+For an offline run, replace `--acquire` with `--raw-archive "SYMBOLS example.zip"`
+(the matching `.json` and `.raw-report.json` must be alongside it). Use an
+existing override directory, empty if appropriate. The installed command
+`infinity-symbol-pipeline` and workspace adapter `python -m tools.run_pipeline`
+accept the same options. The runner invokes the existing seven stages.
+Defaults: resvg, inkscape-shell, 512-pixel duplicate rendering, two jobs
+and balanced compression. See `--help` for supported settings.
+
+Each run uses a new output directory. Completed stages retain immutable
+file inventories and completion records linked to the original inputs,
+settings and earlier stage records. Failed/interrupted attempts remain
+under `attempts/`. Resume without repeating the original arguments:
+
+```powershell
+python -m infinity_symbol_tools.pipeline --output local/work/symbols/example-run --resume
+```
+
+Resume verifies the selected source, override and alias bytes and completed
+stage inventories; only unfinished stages are retried. Changed inputs or
+settings require a new run. Acquisition can be retried only when originally
+selected. Installed font and tool evidence remains in the stage receipts.
+Do not run two producers against the same output directory.
+
+For independent new runs, explicitly select shared local processing caches:
+
+```powershell
+python -m tools.run_pipeline --source-plan source-plan.json --override-lookups override-lookups.json --army "JSON example.zip" --army-manifest "JSON example.json" --overrides local/image_overrides --output local/work/symbols/example-run --raw-archive "SYMBOLS example.zip" --compression-cache local/cache/symbols/compression --duplicate-cache local/cache/symbols/duplicates
+```
+
+The compression cache is disposable and local to a trusted toolchain. Only successful,
+self-contained text-free SVG compression results using resvg are reused.
+Keys bind the canonical member path and bytes, processor source, tool versions
+and executable hashes, Python/Pillow and compression parameters. External
+dependencies, changed inputs and failed or corrupted entries are processed
+normally. The duplicate-render cache reuses decoded RGBA hashes of successful
+self-contained, text-free resvg renders, keyed by effective SVG bytes, renderer
+and processor identity and render width. Font-dependent or external-dependent
+SVGs are rendered normally. Duplicate grouping and representative selection
+always use the entire incoming source and current font classifications.
+Each run produces complete new reports and archives; the existing consumer
+receipt schema is unchanged. Compression diagnostics are in the compression
+run report; duplicate reuse diagnostics are in the local
+`deduplication/duplicate-state.cache.json` pinned by the completion record.
+Resume retains the original cache selections. Omitting a cache option disables
+that stage's reuse. InfinityDB's unified source preparation enables duplicate
+and compression reuse for new symbol runs; the standalone producer remains
+explicitly opt-in. Full November corpus acceptance (1,102 effective SVGs,
+808 canonical assets) reproduced the retained canonical and compressed ZIPs,
+substantive reports and independent publication manifest. The cold/warm
+pipeline took 390.74/118.13 s, reusing 690 of 808 duplicate renders and
+797 of 808 compression results in the warm run. Compression alone took
+281.03/20.50 s. The independent publication candidates had identical manifest
+SHA-256 `af9b0a927a8531263f083a12ef24b480eadb5b47967cd89c693b9987a32d4339`.
+
+Optional `--conversion-cache local/cache/symbols/conversion` reuses successful
+self-contained text conversions on Windows. It fingerprints the discovered
+installed font bytes, selected alias configuration and converter identity.
+Diagnostics are retained in `conversion/text-conversion-state.cache.json`.
+Leave this cache disabled for ordinary updates on the tested workstation:
+the full font fingerprint costs more than converting its 107 canonical text
+assets. The November 30 reference/cold/warm runs took 59.73/98.72/75.37 s
+respectively, despite complete warm reuse and byte-identical canonical ZIPs.
+
+For explicit network acquisition, add `--http-cache local/cache/symbols/raw-http`
+with `--acquire`. A valid strong ETag and verified local SVG are required for
+reuse after an HTTP 304; ambiguous responses retry without a validator.
+Missing assets are always requested again. The raw report's `network` method
+covers downloaded and network-revalidated SVG bytes; the companion
+`*.http-cache.json` records individual HTTP outcomes and transferred SVG bytes,
+and the pipeline pins it in the raw stage completion record. The raw ZIP and
+consumer receipt format remain unchanged. Every URL is still requested; the
+existing request delay remains in force. CDN revalidation does not prove origin
+freshness. Omitting the option performs ordinary acquisition.
+
+For a bounded live probe against a retained run, use
+`python -m tools.probe_http_validators --retained-run local/work/symbols/example-run --output local/work/http-probe/validators.json`.
+Add `--acquisition-check` with a new output path to compare cold and warm
+acquisition ZIPs using a small sample. On November 30, nine available SVGs
+supported strong ETag revalidation and one missing SVG remained HTTP 404.
+The cold/warm sample transferred 1,050,745/0 SVG body bytes and produced
+byte-identical raw ZIPs. Full live acquisition was not repeated.
+
+A successful run emits `handoff/inputs.json` with local absolute paths in
+InfinityDB's existing promotion-input format, plus the expected reports and
+processed files. Raw and effective archives remain in their stage directories.
+The handoff does not approve artwork or publish anything. InfinityDB must
+independently verify, prepare, review and promote the candidate using its
+[data lifecycle](https://github.com/frankysan/InfinityDB/blob/main/data/README.md#symbol-build-lifecycle).
+For another machine, explicitly select transferred paths.
 
 ## Source handoff
 
@@ -36,7 +129,7 @@ Run from an InfinityDB checkout, providing one existing Army ZIP with its
 matching source provenance manifest:
 
 ```powershell
-.\.venv\Scripts\python.exe -m tools.export_symbol_source_plan --snapshot "data/raw/JSON example.zip" --manifest "data/manifests/snapshots/JSON example.json" --output local/symbol-source-plan.json
+.\.venv\Scripts\python.exe -m tools.symbols.export_symbol_source_plan --snapshot "data/raw/JSON example.zip" --manifest "data/manifests/snapshots/JSON example.json" --output local/symbol-source-plan.json
 ```
 
 Copy the read-only plan and the **same** Army ZIP to the source-tool
@@ -71,8 +164,7 @@ without replacing earlier evidence; inspect interrupted staging before
 cleanup. This requires a filesystem supporting hard links and does not
 change raw/effective ZIP or stage-receipt publication rules. The companion
 `.raw-report.json` identifies source URLs, hashes and unavailable assets,
-but is **not** the application's processed-symbol build manifest. The new raw archive must not yet be substituted
-into an InfinityDB `build_symbols --resume` run without that build manifest.
+but is not processed artwork; it must pass through the remaining stages.
 
 Raw acquisition and effective processing require a newly created provenance
 manifest, including when a competing run publishes identical bytes. Rollback
@@ -88,7 +180,7 @@ A v1 plan contains `format`, `formatVersion`, `inputArtifact`
 InfinityDB's existing, reviewed source discovery; the validator does not
 infer gameplay identities or invent aliases.
 
-## SVG processing components (first extraction slice)
+## SVG processing components
 
 The original `svg_processor` and `svg_compress` implementations have
 been copied here with their source-facing test fixtures. Reviewed SVG
@@ -118,7 +210,7 @@ and a version-1 `.effective-report.json` that records:
 To generate the lookup plan, use the InfinityDB checkout:
 
 ```powershell
-.\.venv\Scripts\python.exe -m tools.export_symbol_override_lookups --snapshot "data/raw/JSON example.zip" --manifest "data/manifests/snapshots/JSON example.json" --source-plan local/symbol-source-plan.json --output local/symbol-override-lookups.json
+.\.venv\Scripts\python.exe -m tools.symbols.export_symbol_override_lookups --snapshot "data/raw/JSON example.zip" --manifest "data/manifests/snapshots/JSON example.json" --source-plan local/symbol-source-plan.json --output local/symbol-override-lookups.json
 ```
 
 Then process the raw source in this repository:
@@ -213,9 +305,8 @@ python -m pytest -q
 Actual font conversion/compression additionally requires the selected
 external tools, including Inkscape or resvg and (for compression) SVGO.
 Their versions and rendering tolerances must be pinned in processing
-provenance before output can replace an InfinityDB artifact. This first
-slice does **not** yet relocate the `symbol_work` orchestration,
-reviewed override files or their manifest lifecycle.
+provenance before output can replace an InfinityDB artifact. The full
+pipeline runner invokes these stages without changing their receipt formats.
 
 ## Canonical render-validated compression
 
@@ -256,13 +347,9 @@ All tests run offline using simulated HTTP responses. GitHub Actions checks
 the installed package on Windows, Ubuntu and macOS. No other repository is
 needed to install or test acquisition or the lightweight processing fixtures.
 
-## Cutover prerequisites
+## Consumer boundary
 
-Before retiring the in-tree pipeline, transfer reviewed override selection
-and upstream hash propagation into a versioned processed-result manifest;
-separate SVG font substitution from InfinityDB's **browser font packaging**;
-migrate `symbol_work` stage orchestration and checkpoints; then compare
-the new pipeline on representative source archives, overrides and rendering
-tools. InfinityDB should verify/import the final processed artifact and
-publish semantic browser paths without recompressing it. Normal builds,
-serving and Docker must remain offline and independent of this repository.
+InfinityDB verifies/imports the final processed artifact and publishes
+semantic browser paths without recompressing it. SVG font substitution is
+separate from InfinityDB's browser font packaging. Normal builds, serving
+and Docker remain offline and independent of this repository.

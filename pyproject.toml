@@ -28,6 +28,7 @@ infinity-symbol-text-conversion = "infinity_symbol_tools.svg_text_conversion:mai
 infinity-symbol-fonts = "infinity_symbol_tools.svg_processor:main"
 infinity-symbol-compress = "infinity_symbol_tools.svg_compress:main"
 infinity-symbol-canonical-compression = "infinity_symbol_tools.svg_canonical_compression:main"
+infinity-symbol-pipeline = "infinity_symbol_tools.pipeline:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

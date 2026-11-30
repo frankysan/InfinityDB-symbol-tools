@@ -70,19 +70,16 @@ superseded items are removed under the retirement rule above.
 
 Next entry ID: `AI-0002`.
 
-### AI-0001 — Enable generic acquisition and test execution through MCP
+### AI-0001 — Enable generic pytest execution through MCP
 
-- **Status:** proposed
+- **Status:** deferred
 - **Area:** tooling
-- **Observed:** 2026-11-25; raw acquisition requires the installed CLI, but
-  the script runner accepts only tracked `tools.*` modules and the existing
-  production runners are pinned to older inputs. Both advertised pytest job
-  routes rejected this repository with `validation_unknown` during progress
-  reporting verification.
-- **Proposed improvement:** Provide a parameterized tracked raw acquisition
-  runner and verify an allowlisted offline pytest profile for this repository.
-  Preserve pinned inputs, explicit network opt-in and immutable outputs.
-- **Expected benefit:** Repeatable agent-assisted acquisition and verification
-  without requiring manual CLI execution.
-- **Disposition:** Review runner and MCP integration separately; do not bypass
-  repository or execution restrictions.
+- **Observed:** 2026-11-29; the reusable `tools.run_pipeline` and
+  `tools.run_checks` commands now provide successful MCP execution of the
+  producer and its offline suite. However, the generic development pytest
+  job still rejected this repository with `validation_unknown`.
+- **Proposed improvement:** Correct the generic pytest profile in MCP so
+  targeted test selectors work for this standalone repository.
+- **Expected benefit:** Focused test selection without a dedicated adapter.
+- **Disposition:** Not blocking routine updates; retain the working tracked
+  test runner. Revisit when the generic MCP profile is extended.

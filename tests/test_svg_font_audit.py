@@ -107,6 +107,26 @@ def _audit(
     )
 
 
+def test_font_discovery_excludes_legacy_bitmap_fonts(tmp_path, monkeypatch):
+    processor = svg_font_audit.svg_processor
+    windows = tmp_path / "windows"
+    local = tmp_path / "local"
+    system_fonts = windows / "Fonts"
+    user_fonts = local / "Microsoft" / "Windows" / "Fonts"
+    system_fonts.mkdir(parents=True)
+    user_fonts.mkdir(parents=True)
+    supported = [system_fonts / "outline.TTF", user_fonts / "collection.otc",
+                 tmp_path / "registered.otf"]
+    legacy = [system_fonts / "bitmap.fon", user_fonts / "bitmap.FON",
+              tmp_path / "registered.Fon"]
+    for path in supported + legacy:
+        path.write_bytes(b"fixture")
+    monkeypatch.setenv("WINDIR", str(windows))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setattr(processor, "registry_font_paths", lambda: set(legacy + supported))
+    assert processor.discover_font_files() == set(supported)
+
+
 def test_font_audit_matches_legacy_generic_font_and_no_text_semantics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -125,6 +125,7 @@ def compress_canonical_symbols(
     svgo: str | None = None,
     resvg: str | None = None,
     inkscape: str | None = None,
+    compression_cache: Path | None = None,
 ) -> CanonicalCompressionResult:
     """Build canonical-only compressed ZIP after verifying all previous evidence."""
     destinations = (output_archive, output_receipt, report, candidates_report, run_report)
@@ -161,6 +162,7 @@ def compress_canonical_symbols(
             max_changed_fraction=max_changed_fraction,
             pixel_diff_threshold=pixel_diff_threshold, jobs=jobs,
             renderer=renderer, svgo=svgo, resvg=resvg, inkscape=inkscape,
+            compression_cache=compression_cache,
         )
         info = result.run_info
         if (

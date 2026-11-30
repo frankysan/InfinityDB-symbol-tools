@@ -19,6 +19,7 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 from xml.etree import ElementTree
 
+from infinity_symbol_tools.raw_http_cache import RawHttpCache
 from infinity_symbol_tools.snapshot_archive import create_timestamped_archive
 from infinity_symbol_tools.snapshot_provenance import (
     load_snapshot_manifest,
@@ -80,7 +81,7 @@ def _next_names(destination: Path, manifest_directory: Path, timestamp: datetime
         archive = destination / f"{label}.zip"
         manifest = manifest_directory / f"{label}.json"
         report = destination / f"{label}.raw-report.json"
-        if not any(path.exists() for path in (archive, manifest, report)):
+        if not any(path.exists() for path in (archive, manifest, report, archive.with_suffix(".http-cache.json"))):
             return archive, manifest, report
         number += 1
 
@@ -97,6 +98,7 @@ def acquire_raw_symbols(
     delay: float = 0.2,
     project_root: Path | None = None,
     progress: Callable[[int, int, int, int], None] | None = None,
+    http_cache: Path | None = None,
 ) -> RawAcquisitionResult:
     """Fetch exact pinned URLs, recording 404s and publishing complete results atomically.
 
@@ -118,6 +120,14 @@ def acquire_raw_symbols(
 
     # A directory may exist after a failed run, but no published source artifacts.
     destination.mkdir(parents=True, exist_ok=True)
+    cache = None
+    observations = []
+    if http_cache is not None:
+        root = http_cache.resolve()
+        for directory in (destination.resolve(), manifest_directory.resolve()):
+            if root.is_relative_to(directory) or directory.is_relative_to(root):
+                raise ValueError("HTTP cache must be separate from output directories")
+        cache = RawHttpCache(root)
     requested = plan["requests"]
     assets: list[dict[str, Any]] = []
     missing: list[dict[str, Any]] = []
@@ -129,13 +139,19 @@ def acquire_raw_symbols(
         for index, request in enumerate(requested):
             url, archive_path = request["url"], request["archivePath"]
             try:
-                with opener(url, timeout=30) as response:
-                    final_url = response.geturl() if hasattr(response, "geturl") else url
-                    if final_url != url:
-                        raise SourcePlanError(
-                            f"Redirected SVG URL differs from pinned request: {url} -> {final_url}"
-                        )
-                    body = _checked_svg(response.read(), url=url)
+                if cache is not None:
+                    body, observation = cache.fetch(url, opener, _checked_svg)
+                    observations.append({**request, **observation})
+                    if body is None:
+                        raise HTTPError(url, 404, "Unavailable", {}, None)
+                else:
+                    with opener(url, timeout=30) as response:
+                        final_url = response.geturl() if hasattr(response, "geturl") else url
+                        if final_url != url:
+                            raise SourcePlanError(
+                                f"Redirected SVG URL differs from pinned request: {url} -> {final_url}"
+                            )
+                        body = _checked_svg(response.read(), url=url)
             except HTTPError as exc:
                 if exc.code != 404:
                     raise
@@ -208,6 +224,22 @@ def acquire_raw_symbols(
             with report.open("xb") as target:
                 published.append(report)
                 target.write(_report_text(result_document))
+            if cache is not None:
+                diagnostics = archive.with_suffix(".http-cache.json")
+                with diagnostics.open("xb") as target:
+                    published.append(diagnostics)
+                    target.write(_report_text({
+                        "formatVersion": 1,
+                        "rawReport": {"name": report.name, "sha256": sha256_file(report)},
+                        "requests": len(observations),
+                        "httpRequests": sum(len(row["attempts"]) for row in observations),
+                        "downloaded": sum(row["method"] == "downloaded" for row in observations),
+                        "revalidated": sum(row["method"] == "revalidated" for row in observations),
+                        "unavailable": len(missing),
+                        "svgBodyBytes": sum(attempt["svgBodyBytes"] for row in observations
+                                            for attempt in row["attempts"]),
+                        "observations": observations,
+                    }))
         except BaseException:
             for path in reversed(published):
                 path.unlink(missing_ok=True)

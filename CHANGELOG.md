@@ -18,11 +18,25 @@ dates describe that project's development history, not standalone releases.
 
 ### Added
 
+- **Data processing:** Added opt-in content-addressed compression reuse across
+  new pipeline runs, retaining complete visual-validation evidence and fresh
+  stage receipts. Added incremental duplicate-render reuse with full-set
+  regrouping and unchanged consumer receipt schema. Added opt-in text conversion
+  reuse bound to installed font bytes and converter identity; it remains
+  disabled by default because measured fingerprinting costs exceeded savings.
+  The runner also reports individual stage elapsed times.
+
+- **Text conversion:** Use the selected font-alias policy consistently for
+  both font audit and normalization. Exclude legacy `.fon` bitmap fonts from
+  discovery and indexing.
+
 - **Acquisition:** Added independent validation of InfinityDB's pinned raw
   symbol request plans against the exact Army ZIP name and SHA-256. The default
   command validates offline; network retrieval requires an explicit `--acquire`.
   Approved HTTPS locations, portable SVG paths and deterministic request
-  ordering are checked before acquisition.
+  ordering are checked before acquisition. Optional strong ETag revalidation
+  reuses verified raw SVG bytes on a matching 304 while preserving the full
+  raw archive, rechecking missing assets and recording HTTP diagnostics.
 - **Acquisition:** Added raw SVG acquisition into deterministic `SYMBOLS` ZIPs
   with source provenance and a separate report of fetched and HTTP-404-missing
   assets. Acquired SVG bytes remain unchanged. Invalid SVGs, unexpected
@@ -56,10 +70,10 @@ dates describe that project's development history, not standalone releases.
   result hashes, tool versions, display sizes, device pixel ratios and fidelity
   tolerances. Missing outputs, failed processing or mismatched input evidence
   prevent publication of the compressed archive.
-- **Project infrastructure:** Added production stage runners for the pinned
-  local input layout, covering overrides, preflight/font audit, duplicate
-  detection, conversion and compression. These retain the stage evidence and
-  stop when prerequisite processing fails or required receipts are missing.
+- **Project infrastructure:** Added a reusable symbol pipeline runner with
+  explicit online/offline source selection, verified stage checkpoints,
+  resume, retained failure diagnostics and an InfinityDB-compatible handoff.
+  Individual processing stage commands remain available.
 
 ### Changed
 

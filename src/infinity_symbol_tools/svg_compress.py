@@ -82,8 +82,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import asdict, dataclass
 from importlib import import_module
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
+
+from infinity_symbol_tools import compression_cache as cache_module
+from infinity_symbol_tools.snapshot_provenance import sha256_file
 
 try:
     Image: Any = import_module("PIL.Image")
@@ -1353,6 +1357,85 @@ def write_reports(
 # Main
 # ---------------------------------------------------------------------------
 
+def compression_context(args, svgo: str, renderer: str, executable: str) -> dict:
+    """Pin the execution context for self-contained, text-free SVGs."""
+    def tool(command):
+        path = Path(command).resolve()
+        release = get_tool_version(command)
+        if not release or release == "unknown":
+            raise ValueError("Cache requires a known tool version")
+        return {"path": str(path), "sha256": sha256_file(path), "version": release}
+
+    node = shutil.which("node")
+    if not node:
+        raise ValueError("Cache requires an identifiable Node runtime")
+    return {
+        "processor": sha256_file(Path(__file__)),
+        "cache": sha256_file(Path(cache_module.__file__)),
+        "python": sys.version,
+        "platform": sys.platform,
+        "pillow": version("Pillow"),
+        "renderer": renderer,
+        "rendererTool": tool(executable),
+        "svgo": tool(svgo),
+        "node": tool(node),
+        "settings": {name: getattr(args, name) for name in (
+            "profile", "target_sizes", "dprs", "balanced_precisions",
+            "small_precisions", "max_rms", "max_changed", "pixel_diff_threshold",
+            "simplify_passes", "lossless_minify_only", "write_svgz",
+        )},
+    }
+
+
+def restore_cached_file(cache, key, source, relative, output_root, profile):
+    """Restore the complete result, including the original visual test evidence."""
+    if key is None:
+        return None
+    record = cache.read(key)
+    if record is None:
+        return None
+    try:
+        output = OutputResult(**record["output"])
+        candidates = [CandidateResult(**row) for row in record["candidates"]]
+        body = cache_module.unpack_body(record["body"])
+        if (
+            output.file != relative.as_posix() or output.profile != profile
+            or output.source_bytes != source.stat().st_size
+            or output.output_bytes != len(body) or output.error
+            or output.status == "COPIED_ORIGINAL_SVGO_FAILED"
+            or output.gzip_bytes != len(gzip.compress(body, compresslevel=9, mtime=0))
+            or any(row.file != output.file or row.profile != profile or row.error
+                   for row in candidates)
+            or not cache_module.self_contained(body)
+        ):
+            return None
+    except (TypeError, ValueError, KeyError, OSError):
+        return None
+    destination = output_root / profile / relative
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(body)
+    output.file_runtime_seconds = 0.0
+    return [output], candidates, False
+
+
+def cache_completed_file(cache, key, output_root, relative, outputs, candidates, failed):
+    if key is None or failed or len(outputs) != 1:
+        return
+    output = outputs[0]
+    if output.error or output.status == "COPIED_ORIGINAL_SVGO_FAILED" or any(
+        row.error for row in candidates
+    ):
+        return
+    body = (output_root / output.profile / relative).read_bytes()
+    if not cache_module.self_contained(body):
+        return
+    cache.write(key, {
+        "body": cache_module.pack_body(body),
+        "output": asdict(output),
+        "candidates": [asdict(row) for row in candidates],
+    })
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -1507,6 +1590,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Explicit Inkscape executable/path",
     )
 
+    parser.add_argument(
+        "--compression-cache", type=Path,
+        help="Reuse verified per-SVG compression evidence in this local cache",
+    )
     args = parser.parse_args(argv)
 
     if args.simplify_passes < 0:
@@ -1680,6 +1767,26 @@ def main(argv: list[str] | None = None) -> int:
     all_outputs: list[OutputResult] = []
     all_candidates: list[CandidateResult] = []
     processing_started = time.perf_counter()
+    cache = None
+    cache_keys = {}
+    cache_hits = set()
+    if args.compression_cache is not None:
+        cache_root = args.compression_cache.resolve()
+        if any(cache_root == path or cache_root.is_relative_to(path)
+               or path.is_relative_to(cache_root) for path in (input_tree_root, output_root)):
+            parser.error("Compression cache must be separate from input and output trees")
+        if (renderer == "resvg" and renderer_executable and len(profiles) == 1
+                and profiles[0] in {"balanced", "small"} and not args.simplify_passes
+                and not args.write_svgz):
+            try:
+                cache = cache_module.CompressionCache(
+                    cache_root, compression_context(args, svgo, renderer, renderer_executable),
+                )
+            except (OSError, ValueError):
+                print("Compression cache disabled: toolchain identity unavailable")
+        if cache is not None:
+            cache_keys = {source: cache.key(source.relative_to(source_root), source.read_bytes())
+                          for source in files}
 
     with tempfile.TemporaryDirectory(prefix="svg-compress-run-") as run_temp_str:
         run_temp = Path(run_temp_str)
@@ -1700,6 +1807,16 @@ def main(argv: list[str] | None = None) -> int:
         def process_one(index: int, source: Path):
             file_started = time.perf_counter()
             relative = source.relative_to(source_root)
+            if cache is not None:
+                if cache.key(relative, source.read_bytes()) != cache_keys[source]:
+                    raise ValueError(f"Compression input changed: {relative}")
+                reused = restore_cached_file(
+                    cache, cache_keys[source], source, relative, output_root, profiles[0],
+                )
+                if reused is not None:
+                    cache_hits.add(source)
+                    outputs, candidates, failed = reused
+                    return index, source, relative, outputs, candidates, failed
             temp_dir = run_temp / "files" / f"{index:06d}"
             temp_dir.mkdir(parents=True, exist_ok=True)
             outputs, candidates, renderer_failed = process_file_profiles(
@@ -1840,7 +1957,17 @@ def main(argv: list[str] | None = None) -> int:
         # Deterministic report order regardless of worker completion order.
         profile_order = {name: i for i, name in enumerate(profiles)}
         for index in sorted(completed):
-            _, _, outputs, candidates, _ = completed[index]
+            source, relative, outputs, candidates, failed = completed[index]
+            if cache is not None and (
+                cache.key(relative, source.read_bytes()) != cache_keys[source]
+            ):
+                raise ValueError(f"Compression input changed: {relative}")
+            if cache is not None and source not in cache_hits:
+                try:
+                    cache_completed_file(cache, cache_keys[source], output_root, relative,
+                                         outputs, candidates, failed)
+                except OSError:
+                    print(f"Compression cache write skipped: {relative}")
             outputs.sort(key=lambda row: profile_order.get(row.profile, 999))
             # Candidate rows are already generated in profile/requested precision
             # order. Keep that order while file order remains deterministic.
@@ -1878,6 +2005,18 @@ def main(argv: list[str] | None = None) -> int:
             get_tool_version(resvg) if resvg else None
         ),
     }
+
+    if args.compression_cache is not None:
+        run_info["cache"] = {
+            "context": cache.context if cache is not None else None,
+            "hits": len(cache_hits),
+            "reusedKeysByPath": {
+                source.relative_to(source_root).as_posix(): cache_keys[source]
+                for source in sorted(cache_hits)
+            },
+            "processed": len(files) - len(cache_hits),
+            "ineligible": sum(key is None for key in cache_keys.values()) if cache else len(files),
+        }
 
     write_reports(
         reports_root,
@@ -1932,6 +2071,7 @@ def compress_svg_tree(
     resvg: str | None = None,
     inkscape: str | None = None,
     stream_output: bool = False,
+    compression_cache: Path | None = None,
 ) -> CompressionRunResult:
     """Run the standalone compressor through its production CLI contract.
 
@@ -2002,6 +2142,8 @@ def compress_svg_tree(
         for flag, value in (("--svgo", svgo), ("--resvg", resvg), ("--inkscape", inkscape)):
             if value:
                 argv.extend((flag, value))
+        if compression_cache is not None:
+            argv.extend(("--compression-cache", str(compression_cache.resolve())))
         captured = io.StringIO()
         if stream_output:
             stdout_target = _TeeStream(captured, sys.stdout)

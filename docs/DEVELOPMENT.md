@@ -19,10 +19,9 @@ verification, final tracked symbol inventory and release packaging.
 
 Do not infer Unit/Peripheral identity from filenames, perform application
 publication here, or let an intermediate ZIP masquerade as a processed,
-accepted symbol publication. The external producer is an incremental
-cutover; the existing in-tree processing stage cannot be removed until
-the separately documented cross-repo contract and real-source parity
-checks are satisfied.
+accepted symbol publication. The external producer cutover is complete;
+the application independently verifies each new candidate. Use the full
+pipeline for routine updates and the individual stages for diagnostics.
 
 ## Stage invariants
 
@@ -46,6 +45,25 @@ checks are satisfied.
   renderer, text converter and SVGO versions. Report unresolved fonts,
   rendering errors and visual fidelity checks as failures; never assume
   portable output without checking renderer/toolchain differences.
+- Cross-run compression and duplicate-render reuse is opt-in. Treat caches as disposable local
+  working evidence, not a portable authority or a substitute for stage receipts.
+  Cache only successful self-contained text-free resvg results; pin input bytes,
+  processor and toolchain identities and validation parameters. Reconstitute
+  complete reports and outputs and verify the current handoff normally. For
+  duplicate rendering, cache only RGBA hashes of eligible source bytes; always
+  regroup the complete incoming set using current classifications. Keep local
+  cache diagnostics separate from the strict consumer duplicate receipt.
+- Text-conversion reuse remains explicitly opt-in. Bind it to the discovered
+  installed font bytes, alias policy and converter environment; do not enable
+  it by default where fingerprinting outweighs conversion. Audit and
+  normalization must use the same selected font aliases. Exclude legacy `.fon`
+  bitmap files from font discovery, including registry results.
+- Optional raw HTTP reuse requires a strong ETag for the exact URL, a valid
+  locally verified SVG, and a matching current HTTP 304. Do not cache missing
+  assets or rely on timestamps, Army revisions or URL stability alone. Retain
+  per-request revalidation diagnostics separately from the raw handoff schema.
+  Keep ordinary retrieval available; CDN behavior is not an origin-freshness
+  guarantee.
 - No stage edits the original Army snapshot, source ZIP, override input
   or InfinityDB checkout. New outputs should refuse overwriting earlier
   evidence. Record exact source/processed byte hashes and stage status.
