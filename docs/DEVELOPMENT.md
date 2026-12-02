@@ -95,6 +95,64 @@ revision. Keep existing processed-result contracts available until a
 reviewed cutover. Source-tool completion does not by itself authorize
 runtime/browser publication.
 
+## Authenticated MCP development
+
+When using MCP, verify the checkout, call `gateway_capabilities()`, and
+inspect the discovered schemas before choosing a route. Discovery and a
+matching on-disk source identity do not establish execution acceptance.
+
+Use the existing tracked adapter for offline checks:
+`start_script_job(repository="InfinityDB-symbol-tools", module="tools.run_checks")`.
+For focused work, supply one to eight distinct whole test files in `args`,
+for example `["tests/test_source_plan.py", "tests/test_raw_acquisition.py"]`.
+The equivalent standalone command is
+`python -m tools.run_checks tests/test_source_plan.py tests/test_raw_acquisition.py`.
+Omit targets for the full suite. Prefer one focused invocation when process
+isolation is unnecessary; retain the full offline suite for broad acceptance.
+
+Poll the returned job ID, advancing the byte cursor when output remains.
+Inspect terminal status, exit code and the pytest footer; recover original
+output with `output_mode="raw"` rather than rerunning. As of 2026-12-02,
+authenticated generic development pytest and both single/batch
+`start_test_job` routes reject this repository (AI-0001). The adapter
+does not yet return structured test outcomes or support bounded test-job waits;
+do not assume these features apply to arbitrary tracked scripts. Recheck
+the generic route after a relevant gateway update, not on every run.
+
+A local authenticated comparison on 2026-12-02 selected the same 40 source
+plan/raw acquisition tests: one combined job passed all 40 (1.11 s job,
+0.52 s pytest), versus 22 + 18 passing in separate jobs (2.46 s combined
+job time, 0.93 s pytest). One launch and one terminal read suffice for
+the combined job; separate jobs needed two of each. This is a small,
+sequential fixture workload, not an end-to-end agent-time benchmark; cache
+and tool transport variation were uncontrolled.
+
+For a retained artifact handoff, prefer `verify_workspace_files` for batches
+of explicitly selected paths, with expected hashes from the stage receipts
+where available. Retry only failed/incomplete rows; verification of file
+bytes does not replace producer or consumer semantic validation. Use
+`list_workspace_zip_members` or targeted member reads for archive research
+rather than transferring complete archives. Native image inspection is
+limited to supported raster formats (not SVG); use a deliberately rendered
+PNG for visual review. Pin exact source hashes for original image delivery
+and distinguish derived previews from exact bytes. Keep render fidelity
+checks in the producer's selected toolchain.
+
+On 2026-12-02, a single authenticated verification of the retained November
+30 warm integration run matched all 12 receipt-pinned files (five compression
+outputs, six earlier stage completion records, and the run descriptor).
+It hashed 4,428,677 bytes and returned 1,776 characters of result JSON in
+6.66 s observed tool-call time. Build the batch directly from the receipt
+instead of manually transcribing hashes. This verifies the listed bytes,
+not the full recursive receipt graph or renewed consumer acceptance.
+
+Structured object arguments are available for local tracked scripts that
+already accept JSON; this producer's existing CLI takes string arguments,
+so no new serialization layer is needed. SQLite and managed application
+previews are not needed for this standalone ZIP/SVG producer. Consumer
+browser acceptance and any commit-pinned remote integration remain separate
+and require the appropriate authorization and exact receiving revision.
+
 ## Files, documents and retirement
 
 New ignored source/override originals and working outputs belong in

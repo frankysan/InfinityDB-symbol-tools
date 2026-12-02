@@ -81,5 +81,14 @@ Next entry ID: `AI-0002`.
 - **Proposed improvement:** Correct the generic pytest profile in MCP so
   targeted test selectors work for this standalone repository.
 - **Expected benefit:** Focused test selection without a dedicated adapter.
-- **Disposition:** Not blocking routine updates; retain the working tracked
-  test runner. Revisit when the generic MCP profile is extended.
+- **Disposition:** Reconfirmed on 2026-12-02 via authenticated generic
+  development pytest and single/batch `start_test_job` calls, all rejected
+  with `validation_unknown`. The current gateway exposes these tools but
+  their pytest route is not accepted for this repository. The tracked
+  adapter now supports focused whole-module batches as an interim route.
+  See [development guidance](DEVELOPMENT.md#authenticated-mcp-development)
+  for measured results. Upstream acceptance: run the two acquisition
+  modules together with `start_test_job(targets=[...])`, obtain 40 passed,
+  correct normalized selectors, structured terminal outcome, bounded wait
+  and recoverable raw output, without changing existing allowlists or
+  authorizing arbitrary pytest flags. Keep the adapter for standalone use.
